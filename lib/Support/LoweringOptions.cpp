@@ -166,6 +166,12 @@ void LoweringOptions::parse(StringRef text, ErrorHandlerT errorHandler) {
       disallowDeclAssignments = true;
     } else if (option == "alwaysEmitBeginEnd") {
       alwaysEmitBeginEnd = true;
+    } else if (option == "minimalBeginEnd") {
+      minimalBeginEnd = true;
+    } else if (option == "portVariables") {
+      portVariables = true;
+    } else if (option == "groupDeclarations") {
+      groupDeclarations = true;
     } else {
       errorHandler(llvm::Twine("unknown style option \'") + option + "\'");
       // We continue parsing options after a failure.
@@ -241,6 +247,12 @@ std::string LoweringOptions::toString() const {
     options += "disallowDeclAssignments,";
   if (alwaysEmitBeginEnd)
     options += "alwaysEmitBeginEnd,";
+  if (minimalBeginEnd)
+    options += "minimalBeginEnd,";
+  if (portVariables)
+    options += "portVariables,";
+  if (groupDeclarations)
+    options += "groupDeclarations,";
 
   // Remove a trailing comma if present.
   if (!options.empty()) {

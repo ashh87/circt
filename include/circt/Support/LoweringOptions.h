@@ -209,6 +209,21 @@ struct LoweringOptions {
   /// when there is only a single statement.
   bool alwaysEmitBeginEnd = false;
 
+  /// If true, emit begin/end only where a block holds more than one statement
+  /// or an `else` would otherwise bind to a nested `if` (nested statements do
+  /// not count), and write `end else` on one line.
+  bool minimalBeginEnd = false;
+
+  /// If true, declare a module's ports with `logic`, and let an output that
+  /// is read from a variable declared in the module body be that variable:
+  /// the variable takes the port's name, and neither its declaration nor an
+  /// `assign` to the port is emitted.
+  bool portVariables = false;
+
+  /// If true, emit consecutive variable declarations of the same kind and
+  /// type, without initial values, as one declaration (`logic [7:0] a, b;`).
+  bool groupDeclarations = false;
+
   /// Controls the declaration syntax emitted for `sv.var`.
   ///
   /// - VarLogic: Always emits the `var` keyword. Integer vectors print as `var

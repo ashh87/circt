@@ -212,6 +212,33 @@ static void legalizeModuleLocalNames(HWEmittableModuleLike module,
   if (updated)
     module.setPortAttrs(verilogNameAttr, newNames);
 
+  // With portVariables, a variable in the module body that only an output
+  // reads out becomes that port: it takes the port's name.
+  if (auto hwModule = dyn_cast<hw::HWModuleOp>(*module);
+      hwModule && options.portVariables) {
+    auto output = cast<hw::OutputOp>(hwModule.getBodyBlock()->getTerminator());
+    SmallPtrSet<Operation *, 4> claimed;
+    unsigned outputIdx = 0;
+    for (auto [idx, port] : llvm::enumerate(ports)) {
+      if (!port.isOutput())
+        continue;
+      Value value = output.getOperand(outputIdx++);
+      auto read = value.getDefiningOp<ReadInOutOp>();
+      if (!read)
+        continue;
+      Operation *var = read.getInput().getDefiningOp();
+      if (!var || !isa<LogicOp, RegOp, VarOp>(var) ||
+          var->getBlock() != hwModule.getBodyBlock() ||
+          var->hasAttr(verilogNameAttr) ||
+          read.getType() != port.type || !claimed.insert(var).second)
+        continue;
+      auto name = newNames[idx] ? cast<StringAttr>(newNames[idx])
+                                : StringAttr::get(ctxt, port.name.getValue());
+      var->setAttr(verilogNameAttr, name);
+      var->setAttr("hw.portVariable", UnitAttr::get(ctxt));
+    }
+  }
+
   SmallVector<std::pair<Operation *, StringAttr>> nameEntries;
   // Legalize the value names. We first mark existing hw.verilogName attrs as
   // being used, and then resolve names of declarations.

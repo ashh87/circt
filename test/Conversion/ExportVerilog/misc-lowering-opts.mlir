@@ -35,6 +35,123 @@ hw.module @AlwaysBeginEnd(in %cond: i1, in %fd: i32, in %clock: i1) {
 
 // -----
 
+// minimalBeginEnd: begin/end only around two or more statements of a block's
+// own, or where an else would bind to a nested if; `end else` on one line.
+module attributes {circt.loweringOptions="minimalBeginEnd"} {
+// CHECK-LABEL: module MinimalBeginEnd(
+hw.module @MinimalBeginEnd(in %a: i1, in %b: i1, in %fd: i32, in %clock: i1) {
+  // CHECK:      always @(posedge clock)
+  // CHECK-NEXT:   if (a)
+  // CHECK-NEXT:     if (b)
+  // CHECK-NEXT:       $fwrite(fd, "nested\n");
+  sv.always posedge %clock {
+    sv.if %a {
+      sv.if %b {
+        sv.fwrite %fd, "nested\n"
+      }
+    }
+  }
+  // CHECK:      always @(posedge clock)
+  // CHECK-NEXT:   if (a) begin
+  // CHECK-NEXT:     if (b)
+  // CHECK-NEXT:       $fwrite(fd, "then\n");
+  // CHECK-NEXT:   end else
+  // CHECK-NEXT:     $fwrite(fd, "else\n");
+  sv.always posedge %clock {
+    sv.if %a {
+      sv.if %b {
+        sv.fwrite %fd, "then\n"
+      }
+    } else {
+      sv.fwrite %fd, "else\n"
+    }
+  }
+  // CHECK:      always @(posedge clock)
+  // CHECK-NEXT:   if (a)
+  // CHECK-NEXT:     if (b)
+  // CHECK-NEXT:       $fwrite(fd, "inner then\n");
+  // CHECK-NEXT:     else
+  // CHECK-NEXT:       $fwrite(fd, "inner else\n");
+  // CHECK-NEXT:   else
+  // CHECK-NEXT:     $fwrite(fd, "outer else\n");
+  sv.always posedge %clock {
+    sv.if %a {
+      sv.if %b {
+        sv.fwrite %fd, "inner then\n"
+      } else {
+        sv.fwrite %fd, "inner else\n"
+      }
+    } else {
+      sv.fwrite %fd, "outer else\n"
+    }
+  }
+  // CHECK:      always @(posedge clock) begin
+  // CHECK-NEXT:   if (a) begin
+  // CHECK-NEXT:     $fwrite(fd, "one\n");
+  // CHECK-NEXT:     $fwrite(fd, "two\n");
+  // CHECK-NEXT:   end else if (b)
+  // CHECK-NEXT:     $fwrite(fd, "three\n");
+  // CHECK-NEXT:   $fwrite(fd, "four\n");
+  // CHECK-NEXT: end
+  sv.always posedge %clock {
+    sv.if %a {
+      sv.fwrite %fd, "one\n"
+      sv.fwrite %fd, "two\n"
+    } else {
+      sv.if %b {
+        sv.fwrite %fd, "three\n"
+      }
+    }
+    sv.fwrite %fd, "four\n"
+  }
+}
+}
+
+// -----
+
+// portVariables: an output read from a variable is that variable, declared
+// in the port list (a variable two outputs read is one of them, and the other
+// is assigned); groupDeclarations: one declaration for consecutive variables
+// of the same type.
+module attributes {circt.loweringOptions="portVariables,groupDeclarations,svVarDeclStyle=logic,locationInfoStyle=none"} {
+// CHECK-LABEL: module PortVariables(
+// CHECK-NEXT:    input  logic       clock,
+// CHECK-NEXT:    input  logic [7:0] d,
+// CHECK-NEXT:    output logic [7:0] q,
+// CHECK-NEXT:                       r,
+// CHECK-NEXT:                       s
+// CHECK-NEXT:  );
+// CHECK-EMPTY:
+// CHECK-NEXT:    logic [7:0] x, y;
+// CHECK-NEXT:    always_ff @(posedge clock) begin
+// CHECK-NEXT:      q <= d;
+// CHECK-NEXT:      x <= q;
+// CHECK-NEXT:      y <= x;
+// CHECK-NEXT:      r <= y;
+// CHECK-NEXT:    end // always_ff @(posedge)
+// CHECK-NEXT:    assign s = q;
+// CHECK-NEXT:  endmodule
+hw.module @PortVariables(in %clock: i1, in %d: i8, out q: i8, out r: i8, out s: i8) {
+  %q_reg = sv.var : !sv.var<i8>
+  %0 = sv.read_inout %q_reg : !sv.var<i8>
+  %x = sv.var : !sv.var<i8>
+  %1 = sv.read_inout %x : !sv.var<i8>
+  %y = sv.var : !sv.var<i8>
+  %2 = sv.read_inout %y : !sv.var<i8>
+  %r_reg = sv.var : !sv.var<i8>
+  %3 = sv.read_inout %r_reg : !sv.var<i8>
+  sv.alwaysff(posedge %clock) {
+    sv.passign %q_reg, %d : !sv.var<i8>, i8
+    sv.passign %x, %0 : !sv.var<i8>, i8
+    sv.passign %y, %1 : !sv.var<i8>, i8
+    sv.passign %r_reg, %2 : !sv.var<i8>, i8
+  }
+  hw.output %0, %3, %0 : i8, i8, i8
+}
+}
+
+// -----
+
 module attributes {circt.loweringOptions="caseInsensitiveKeywords"} {
   // CHECK-LABEL: caseInsensitiveKeywords
   hw.module @caseInsensitiveKeywords() {}

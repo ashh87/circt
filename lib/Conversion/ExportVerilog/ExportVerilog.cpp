@@ -845,6 +845,78 @@ static bool isExpressionUnableToInline(Operation *op,
 
 enum class BlockStatementCount { Zero, One, TwoOrMore };
 
+/// Return true if `op` is an `if` statement that, emitted without begin/end,
+/// ends in an `if` with no `else`: an `else` after it would bind to that
+/// inner `if`.
+static bool endsInOpenIf(Operation *op) {
+  auto ifOp = dyn_cast<IfOp>(op);
+  if (!ifOp)
+    return false;
+  if (!ifOp.hasElse())
+    return true;
+  // The else branch: only a single statement is emitted without begin/end.
+  Operation *single = nullptr;
+  for (auto &nested : *ifOp.getElseBlock()) {
+    if (isVerilogExpression(&nested) ||
+        isa_and_nonnull<ltl::LTLDialect>(nested.getDialect()))
+      continue;
+    if (single)
+      return false;
+    single = &nested;
+  }
+  return single && endsInOpenIf(single);
+}
+
+/// Compute how many statements are within this block, for begin/end markers.
+/// Only the block's own statements count: a nested statement is part of the
+/// statement that holds it. An `if` counts as two (so it gets begin/end)
+/// only where an `else` follows it and would otherwise bind to it:
+///   if (cond)
+///     if (otherCond)    // This needs a begin!
+///       stmt
+///   else                // Goes with the outer if!
+///     thing;
+static BlockStatementCount countOwnStatements(Block &block) {
+  unsigned numStatements = 0;
+  auto parentIf = dyn_cast_or_null<IfOp>(block.getParentOp());
+  bool elseFollows = parentIf && parentIf.hasElse() &&
+                     &block == parentIf.getThenBlock();
+  for (auto &nested : block) {
+    Operation *op = &nested;
+    if (isVerilogExpression(op) ||
+        isa_and_nonnull<ltl::LTLDialect>(op->getDialect()))
+      continue;
+    numStatements +=
+        TypeSwitch<Operation *, unsigned>(op)
+            .Case<VerbatimOp>([&](auto) {
+              // We don't know how many statements we emitted, so assume
+              // conservatively that a lot got put out. This will make sure we
+              // get a begin/end block around this.
+              return 3;
+            })
+            .Case<IfOp>([&](auto) {
+              return elseFollows && endsInOpenIf(op) ? 2 : 1;
+            })
+            .Case<IfDefOp, IfDefProceduralOp>([&](auto) { return 3; })
+            .Case<OutputOp>([&](OutputOp oop) {
+              // Skip single-use instance outputs, they don't get statements.
+              // Keep this synchronized with visitStmt(InstanceOp,OutputOp).
+              return llvm::count_if(oop->getOperands(), [&](auto operand) {
+                Operation *op = operand.getDefiningOp();
+                return !operand.hasOneUse() || !op || !isa<HWInstanceLike>(op);
+              });
+            })
+            .Default([](auto) { return 1; });
+    if (numStatements > 1)
+      break;
+  }
+  if (numStatements == 0)
+    return BlockStatementCount::Zero;
+  if (numStatements == 1)
+    return BlockStatementCount::One;
+  return BlockStatementCount::TwoOrMore;
+}
+
 /// Compute how many statements are within this block, for begin/end markers.
 static BlockStatementCount countStatements(Block &block) {
   unsigned numStatements = 0;
@@ -1548,6 +1620,10 @@ public:
 
   /// This is the current module being emitted for a HWModuleOp.
   Operation *currentModuleOp;
+
+  /// Declarations already emitted as part of an earlier one
+  /// (groupDeclarations).
+  SmallPtrSet<Operation *, 8> groupedDeclarations;
   Operation *currentPackage = nullptr;
 
   /// This set keeps track of expressions that were emitted into their
@@ -4389,7 +4465,8 @@ private:
   LogicalResult visitSV(MacroErrorOp op);
   LogicalResult visitSV(MacroDefOp op);
 
-  void emitBlockAsStatement(Block *block,
+  /// Returns true if the block was closed with `end`.
+  bool emitBlockAsStatement(Block *block,
                             const SmallPtrSetImpl<Operation *> &locationOps,
                             StringRef multiLineComment = StringRef());
 
@@ -4625,6 +4702,15 @@ LogicalResult StmtEmitter::emitOutputLikeOp(Operation *op,
         isa<InstanceOp>(operand.getDefiningOp())) {
       ++operandIndex;
       continue;
+    }
+    // An output that is its own port variable needs no assignment.
+    if (auto read = operand.getDefiningOp<ReadInOutOp>()) {
+      auto *var = read.getInput().getDefiningOp();
+      if (var && var->hasAttr("hw.portVariable") &&
+          getSymOpName(var) == port.getVerilogName()) {
+        ++operandIndex;
+        continue;
+      }
     }
 
     ops.clear();
@@ -5551,12 +5637,13 @@ LogicalResult StmtEmitter::emitIfDef(Operation *op, MacroIdentAttr cond) {
 /// markers if non-singular.  If the control flow construct is multi-line and
 /// if multiLineComment is non-null, the string is included in a comment after
 /// the 'end' to make it easier to associate.
-void StmtEmitter::emitBlockAsStatement(
+bool StmtEmitter::emitBlockAsStatement(
     Block *block, const SmallPtrSetImpl<Operation *> &locationOps,
     StringRef multiLineComment) {
 
   // Determine if we need begin/end by scanning the block.
-  auto count = countStatements(*block);
+  auto count = state.options.minimalBeginEnd ? countOwnStatements(*block)
+                                             : countStatements(*block);
   auto needsBeginEnd =
       count != BlockStatementCount::One || state.options.alwaysEmitBeginEnd;
   if (needsBeginEnd)
@@ -5574,6 +5661,7 @@ void StmtEmitter::emitBlockAsStatement(
       ps << " // " << multiLineComment;
     setPendingNewline();
   }
+  return needsBeginEnd;
 }
 
 LogicalResult StmtEmitter::visitSV(OrderedOutputOp ooop) {
@@ -5603,12 +5691,18 @@ LogicalResult StmtEmitter::visitSV(IfOp op) {
     // Emit the condition and the then block.
     emitExpression(ifOp.getCond(), ops);
     ps << PP::end << ")";
-    emitBlockAsStatement(ifOp.getThenBlock(), ops);
+    bool endedWithEnd = emitBlockAsStatement(ifOp.getThenBlock(), ops);
 
     if (!ifOp.hasElse())
       break;
 
-    startStatement();
+    if (endedWithEnd && state.options.minimalBeginEnd) {
+      // `end else` on one line.
+      state.pendingNewline = false;
+      ps << " ";
+    } else {
+      startStatement();
+    }
     Block *elseBlock = ifOp.getElseBlock();
     auto nestedElseIfOp = findNestedElseIf(elseBlock);
     if (!nestedElseIfOp) {
@@ -6319,6 +6413,12 @@ static bool checkDominanceOfUsers(Operation *op1, Operation *op2) {
 }
 
 LogicalResult StmtEmitter::emitDeclaration(Operation *op) {
+  // A port variable is declared in the port list.
+  if (op->hasAttr("hw.portVariable"))
+    return success();
+  // Already declared with an earlier declaration.
+  if (emitter.groupedDeclarations.contains(op))
+    return success();
   emitSVAttributes(op);
   auto value = op->getResult(0);
   SmallPtrSet<Operation *, 8> opsForLocation;
@@ -6381,6 +6481,35 @@ LogicalResult StmtEmitter::emitDeclaration(Operation *op) {
     // Print out any array subscripts or other post-name stuff.
     ps.invokeWithStringOS(
         [&](auto &os) { emitter.printUnpackedTypePostfix(type, os); });
+
+    // Declare the following variables of the same kind and type here too.
+    auto groupable = [&](Operation *other) {
+      if (!isa<VarOp, LogicOp, RegOp>(other) ||
+          other->getName() != op->getName() ||
+          other->getResult(0).getType() != type || hasSVAttributes(other) ||
+          other->hasAttr("hw.portVariable"))
+        return false;
+      if (auto var = dyn_cast<VarOp>(other); var && var.getInit())
+        return false;
+      if (auto reg = dyn_cast<RegOp>(other); reg && reg.getInit())
+        return false;
+      return true;
+    };
+    if (state.options.groupDeclarations && groupable(op) && !isZeroBit &&
+        !state.options.printDebugInfo) {
+      for (Operation *next = op->getNextNode(); next;
+           next = next->getNextNode()) {
+        if (isVerilogExpression(next) || next->hasAttr("hw.portVariable"))
+          continue;
+        if (!groupable(next))
+          break;
+        emitter.groupedDeclarations.insert(next);
+        opsForLocation.insert(next);
+        ps << "," << PP::space << PPExtString(getSymOpName(next));
+        ps.invokeWithStringOS(
+            [&](auto &os) { emitter.printUnpackedTypePostfix(type, os); });
+      }
+    }
 
     // Print debug info.
     if (state.options.printDebugInfo) {
@@ -6799,6 +6928,16 @@ void ModuleEmitter::emitPortList(Operation *module,
       llvm::raw_svector_ostream stringStream(portTypeStrings.back());
       printPackedType(stripUnpackedTypes(port.type), stringStream,
                       module->getLoc(), {}, true, true, emitAsTwoStateType);
+    }
+    // With portVariables, every port is declared `logic` (an output may be
+    // driven from a procedural block).
+    if (state.options.portVariables && isa<HWModuleOp>(module) &&
+        !isa<InOutType, sv::NetType, ModportType>(port.type) &&
+        !hasExplicitDataType(port.type)) {
+      SmallString<8> withLogic("logic");
+      if (!portTypeStrings.back().empty())
+        withLogic += (" " + portTypeStrings.back()).str();
+      portTypeStrings.back() = withLogic;
     }
 
     maxTypeWidth = std::max(portTypeStrings.back().size(), maxTypeWidth);
