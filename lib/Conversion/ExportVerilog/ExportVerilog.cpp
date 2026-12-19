@@ -5940,6 +5940,14 @@ LogicalResult StmtEmitter::visitSV(CaseOp op) {
           .Default([&](auto) { assert(false && "unhandled case pattern"); });
 
       ps << ":";
+      // An empty item (`default: ;`, for a case that covers some values
+      // only) is a null statement, not `begin end`, in the compact style.
+      if (state.options.minimalBeginEnd && !state.options.alwaysEmitBeginEnd &&
+          countOwnStatements(*caseInfo.block) == BlockStatementCount::Zero) {
+        ps << " ;";
+        emitLocationInfoAndNewLine(emptyOps);
+        continue;
+      }
       emitBlockAsStatement(caseInfo.block, emptyOps);
     }
   });

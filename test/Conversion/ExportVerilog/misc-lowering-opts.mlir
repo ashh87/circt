@@ -40,6 +40,22 @@ hw.module @AlwaysBeginEnd(in %cond: i1, in %fd: i32, in %clock: i1) {
 module attributes {circt.loweringOptions="minimalBeginEnd"} {
 // CHECK-LABEL: module MinimalBeginEnd(
 hw.module @MinimalBeginEnd(in %a: i1, in %b: i1, in %fd: i32, in %clock: i1) {
+  // An empty case item is a null statement.
+  // CHECK:      always @(posedge clock)
+  // CHECK-NEXT:   case (a)
+  // CHECK-NEXT:     1'b1:
+  // CHECK-NEXT:       $fwrite(fd, "one\n");
+  // CHECK-NEXT:     default: ;
+  // CHECK-NEXT:   endcase
+  sv.always posedge %clock {
+    sv.case %a : i1
+    case b1: {
+      sv.fwrite %fd, "one\n"
+    }
+    default: {
+    ^bb0:
+    }
+  }
   // CHECK:      always @(posedge clock)
   // CHECK-NEXT:   if (a)
   // CHECK-NEXT:     if (b)
