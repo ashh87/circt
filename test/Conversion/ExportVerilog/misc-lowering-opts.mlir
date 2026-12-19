@@ -227,3 +227,61 @@ hw.module @ReplicateOptOut(in %arg0: i7, in %arg1: i1, out r1: i21, out r2: i4, 
 }
 }
 
+
+// -----
+
+// minimalBeginEnd: an always_ff with a reset as written by hand, the reset
+// `if` its one statement (no begin/end around it, no `end // always_ff`
+// comment), the body as the `else`, an `else if` chain when the body is one
+// if-else, and no `else` when the body is empty.
+module attributes {circt.loweringOptions="minimalBeginEnd"} {
+// CHECK-LABEL: module AsyncResetLayout(
+hw.module @AsyncResetLayout(in %clock: i1, in %rst: i1, in %rst_n: i1, in %a: i1, in %b: i1, in %d: i8) {
+  %c0_i8 = hw.constant 0 : i8
+  %c1_i8 = hw.constant 1 : i8
+  %q = sv.reg : !hw.inout<i8>
+  %r = sv.reg : !hw.inout<i8>
+  // CHECK:      always_ff @(posedge clock or posedge rst)
+  // CHECK-NEXT:   if (rst) begin
+  // CHECK-NEXT:     q <= 8'h0;
+  // CHECK-NEXT:     r <= 8'h0;
+  // CHECK-NEXT:   end else if (a)
+  // CHECK-NEXT:     q <= d;
+  // CHECK-NEXT:   else if (b)
+  // CHECK-NEXT:     r <= d;
+  // CHECK-NEXT:   else
+  // CHECK-NEXT:     q <= 8'h1;
+  sv.alwaysff(posedge %clock) {
+    sv.if %a {
+      sv.passign %q, %d : i8
+    } else {
+      sv.if %b {
+        sv.passign %r, %d : i8
+      } else {
+        sv.passign %q, %c1_i8 : i8
+      }
+    }
+  } (asyncreset : posedge %rst) {
+    sv.passign %q, %c0_i8 : i8
+    sv.passign %r, %c0_i8 : i8
+  }
+  // CHECK-NEXT: always_ff @(posedge clock or negedge rst_n)
+  // CHECK-NEXT:   if (!rst_n)
+  // CHECK-NEXT:     q <= 8'h0;
+  // CHECK-NEXT:   else
+  // CHECK-NEXT:     q <= d;
+  sv.alwaysff(posedge %clock) {
+    sv.passign %q, %d : i8
+  } (asyncreset : negedge %rst_n) {
+    sv.passign %q, %c0_i8 : i8
+  }
+  // CHECK-NEXT: always_ff @(posedge clock)
+  // CHECK-NEXT:   if (rst)
+  // CHECK-NEXT:     r <= 8'h0;
+  // CHECK-NEXT: endmodule
+  sv.alwaysff(posedge %clock) {
+  } (syncreset : posedge %rst) {
+    sv.passign %r, %c0_i8 : i8
+  }
+}
+}

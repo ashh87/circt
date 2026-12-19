@@ -5842,7 +5842,48 @@ LogicalResult StmtEmitter::visitSV(AlwaysFFOp op) {
 
   if (op.getResetStyle() == ResetType::NoReset)
     emitBlockAsStatement(op.getBodyBlock(), ops, comment);
-  else {
+  else if (state.options.minimalBeginEnd) {
+    // As written by hand: the reset `if` is the block's one statement and
+    // the body its `else`, an `else if` chain when the body is one if-else.
+    emitLocationInfoAndNewLine(ops);
+    ps.scopedBox(PP::bbox2, [&]() {
+      startStatement();
+      ps << "if (";
+      if (op.getResetStyle() == ResetType::AsyncReset &&
+          *op.getResetEdge() == sv::EventControl::AtNegEdge)
+        ps << "!";
+      emitExpression(op.getReset(), ops);
+      ps << ")";
+      bool endedWithEnd = emitBlockAsStatement(op.getResetBlock(), ops);
+      Block *elseBlock = op.getBodyBlock();
+      if (countOwnStatements(*elseBlock) == BlockStatementCount::Zero)
+        return;
+      for (;;) {
+        if (endedWithEnd) {
+          // `end else` on one line.
+          state.pendingNewline = false;
+          ps << " ";
+        } else {
+          startStatement();
+        }
+        IfOp nested = findNestedElseIf(elseBlock);
+        if (!nested) {
+          ps << "else";
+          emitBlockAsStatement(elseBlock, ops);
+          break;
+        }
+        ops.clear();
+        ops.insert(nested);
+        ps << "else if (" << PP::ibox2;
+        emitExpression(nested.getCond(), ops);
+        ps << PP::end << ")";
+        endedWithEnd = emitBlockAsStatement(nested.getThenBlock(), ops);
+        if (!nested.hasElse())
+          break;
+        elseBlock = nested.getElseBlock();
+      }
+    });
+  } else {
     ps << " begin";
     emitLocationInfoAndNewLine(ops);
     ps.scopedBox(PP::bbox2, [&]() {
