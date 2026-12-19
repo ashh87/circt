@@ -2687,8 +2687,20 @@ SubExprInfo ExprEmitter::emitBinary(Operation *op, VerilogPrecedence prec,
   // self-determined context. Omit the inner `$signed(...)` wrapper in that
   // case to avoid redundant nested `$unsigned($signed(...))` casts that
   // trigger lint errors.
+  //
+  // The barrier is needed only where the result can be widened by its
+  // context: not where every user takes it at its own width (an operand of a
+  // concatenation, replication or array literal, or the whole right-hand side
+  // of an assignment or output), so `{$signed(a) >>> n, b}` has no outer
+  // `$signed(...)`.
+  bool selfDetermined =
+      !op->use_empty() && llvm::all_of(op->getUsers(), [](Operation *user) {
+        return isa<ConcatOp, ReplicateOp, hw::ArrayCreateOp, hw::OutputOp,
+                   sv::AssignOp, sv::PAssignOp, sv::BPAssignOp>(user);
+      });
   bool wrapResultInSigned = (emitBinaryFlags & EB_ForceResultSigned) &&
-                            signPreference != RequireUnsigned;
+                            signPreference != RequireUnsigned &&
+                            !selfDetermined;
   if (wrapResultInSigned)
     ps << "$signed(" << PP::ibox0;
   auto operandSignReq =
