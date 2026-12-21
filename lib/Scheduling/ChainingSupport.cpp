@@ -40,6 +40,14 @@ LogicalResult scheduling::computeChainBreakingDependences(
   // Do a simple DFA-style pass over the dependence graph to determine
   // combinational chains and their respective accumulated delays.
   return handleOperationsInTopologicalOrder(prob, [&](Operation *op) {
+    // Postpone `op` until all its predecessors are handled, before recording
+    // anything for it: an entry in `chains` marks an operation as handled, so
+    // a partial entry left by a postponed operation would cut the chains of
+    // its successors short.
+    for (auto dep : prob.getDependences(op))
+      if (!dep.isAuxiliary() && !chains.count(dep.getSource()))
+        return failure(); // Predecessor hasn't been handled yet.
+
     // Mark `op` to be the origin of its own chain.
     chains[op][op] = 0.0f;
 
@@ -49,8 +57,6 @@ LogicalResult scheduling::computeChainBreakingDependences(
         continue;
 
       Operation *pred = dep.getSource();
-      if (!chains.count(pred))
-        return failure(); // Predecessor hasn't been handled yet.
 
       auto predOpr = *prob.getLinkedOperatorType(pred);
       if (*prob.getLatency(predOpr) > 0) {
