@@ -236,6 +236,10 @@ LogicalResult ExternalizeRegistersPass::externalizeReg(
 
   // Replace the register with newInput and newOutput
   auto newInput = module.appendInput(newInputName, regType).second;
+  // A register that holds its value feeds itself: its next value is the new
+  // input too.
+  if (next == result)
+    next = newInput;
   result.replaceAllUsesWith(newInput);
   if (reset) {
     if (isAsync) {

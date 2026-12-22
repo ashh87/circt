@@ -143,3 +143,12 @@ hw.module @firreg_with_sync_reset(in %clk: !seq.clock, in %rst: i1, in %in: i32,
   %1 = seq.firreg %in clock %clk reset sync %rst, %c0_i32 : i32
   hw.output %1 : i32
 }
+
+// A register that feeds itself.
+// CHECK:  hw.module @self_loop(in [[CLK:%.+]] : !seq.clock, in %held_state : i32, out {{.+}} : i32, out {{.+}} : i32) attributes {initial_values = [unit], num_regs = 1 : i32} {
+// CHECK:    hw.output %held_state, %held_state
+// CHECK:  }
+hw.module @self_loop(in %clk: !seq.clock, out out: i32) {
+  %held = seq.compreg %held, %clk : i32
+  hw.output %held : i32
+}
