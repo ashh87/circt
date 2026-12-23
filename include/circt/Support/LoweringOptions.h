@@ -214,6 +214,14 @@ struct LoweringOptions {
   /// not count), and write `end else` on one line.
   bool minimalBeginEnd = false;
 
+  /// If true, write a one-bit inversion that is the whole condition of an
+  /// `if` as `!x` instead of `~x`.
+  bool logicalNotConditions = false;
+
+  /// If true, emit an instance's source location on its opening line only,
+  /// not again on its closing one.
+  bool instanceLocationOnce = false;
+
   /// If true, declare a module's ports with `logic`, and let an output that
   /// is read from a variable declared in the module body be that variable:
   /// the variable takes the port's name, and neither its declaration nor an

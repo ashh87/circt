@@ -285,3 +285,41 @@ hw.module @AsyncResetLayout(in %clock: i1, in %rst: i1, in %rst_n: i1, in %a: i1
   }
 }
 }
+
+// -----
+
+// logicalNotConditions, instanceLocationOnce; a bit select under a unary
+// operator has no parentheses; a slice of an input declared after an output
+// is named after that input.
+module attributes {circt.loweringOptions="logicalNotConditions,instanceLocationOnce"} {
+hw.module.extern @Leaf(in %a: i1, out b: i1)
+// CHECK-LABEL: module HandStyle(
+hw.module @HandStyle(in %clock: i1, in %rst_n: i1, out ready: i1, in %data: i8) {
+  %true = hw.constant true
+  %off = comb.xor %rst_n, %true : i1
+  %b7 = comb.extract %data from 7 : (i8) -> i1
+  %nb7 = comb.xor %b7, %true : i1
+  %b0 = comb.extract %data from 0 : (i8) -> i1
+  %q = sv.reg : !hw.inout<i1>
+  // CHECK:      wire _data_0 = data[0];
+  // CHECK:      always_ff @(posedge clock) begin
+  // CHECK-NEXT:   if (!rst_n)
+  // CHECK-NEXT:     q <= ~data[7];
+  sv.alwaysff(posedge %clock) {
+    sv.if %off {
+      sv.passign %q, %nb7 : i1
+    }
+  }
+  // CHECK:      always_ff @(posedge _data_0)
+  %p = sv.reg : !hw.inout<i1>
+  sv.alwaysff(posedge %b0) {
+    sv.passign %p, %b7 : i1
+  }
+  // CHECK:      Leaf leaf (	// leaf.v:1:2
+  // CHECK-NEXT:   .a (data[7]),
+  // CHECK-NEXT:   .b (ready)
+  // CHECK-NEXT: );{{$}}
+  %l = hw.instance "leaf" @Leaf(a: %b7: i1) -> (b: i1) loc("leaf.v":1:2)
+  hw.output %l : i1
+}
+}

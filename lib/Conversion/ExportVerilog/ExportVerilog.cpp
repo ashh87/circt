@@ -1476,7 +1476,8 @@ StringAttr ExportVerilog::inferStructuralNameForTemporary(Value expr) {
   if (auto blockArg = dyn_cast<BlockArgument>(expr)) {
     auto moduleOp =
         cast<HWEmittableModuleLike>(blockArg.getOwner()->getParentOp());
-    StringRef name = getPortVerilogName(moduleOp, blockArg.getArgNumber());
+    StringRef name =
+        getInputPortVerilogName(moduleOp, blockArg.getArgNumber());
     result = StringAttr::get(expr.getContext(), name);
 
   } else if (auto *op = expr.getDefiningOp()) {
@@ -2763,7 +2764,12 @@ SubExprInfo ExprEmitter::emitUnary(Operation *op, const char *syntax,
     emitError(op, "SV attributes emission is unimplemented for the op");
 
   ps << syntax;
-  auto signedness = emitSubExpr(op->getOperand(0), Selection).signedness;
+  // A bit select needs no parentheses: `~a[7]`.
+  Value operand = op->getOperand(0);
+  auto signedness =
+      emitSubExpr(operand, operand.getDefiningOp<ExtractOp>() ? Unary
+                                                              : Selection)
+          .signedness;
   // For reduction operators "&" and "|", make precedence lowest to avoid
   // emitting an expression like `a & &b`, which is syntactically valid but some
   // tools produce LINT warnings.
@@ -5701,7 +5707,19 @@ LogicalResult StmtEmitter::visitSV(IfOp op) {
     ops.insert(ifOp);
 
     // Emit the condition and the then block.
-    emitExpression(ifOp.getCond(), ops);
+    Value cond = ifOp.getCond();
+    auto inverted = cond.getDefiningOp<XorOp>();
+    if (state.options.logicalNotConditions && inverted &&
+        inverted.isBinaryNot() && cond.getType().isInteger(1) &&
+        !hasSVAttributes(inverted)) {
+      ops.insert(inverted);
+      ps << "!";
+      Value operand = inverted.getOperand(0);
+      emitExpression(operand, ops,
+                     operand.getDefiningOp<ExtractOp>() ? Unary : Selection);
+    } else {
+      emitExpression(cond, ops);
+    }
     ps << PP::end << ")";
     bool endedWithEnd = emitBlockAsStatement(ifOp.getThenBlock(), ops);
 
@@ -6074,7 +6092,11 @@ LogicalResult StmtEmitter::visitStmt(InstanceOp op) {
   emitInstancePortList(op, modPortInfo, instPortValues);
 
   ps.addCallback({op, false});
-  emitLocationInfoAndNewLine(ops);
+  // (The opening line has it, if there are ports to put on lines.)
+  if (state.options.instanceLocationOnce && !instPortValues.empty())
+    setPendingNewline();
+  else
+    emitLocationInfoAndNewLine(ops);
   if (doNotPrint) {
     ps << PP::end;
     startStatement();

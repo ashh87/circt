@@ -168,6 +168,10 @@ void LoweringOptions::parse(StringRef text, ErrorHandlerT errorHandler) {
       alwaysEmitBeginEnd = true;
     } else if (option == "minimalBeginEnd") {
       minimalBeginEnd = true;
+    } else if (option == "logicalNotConditions") {
+      logicalNotConditions = true;
+    } else if (option == "instanceLocationOnce") {
+      instanceLocationOnce = true;
     } else if (option == "portVariables") {
       portVariables = true;
     } else if (option == "groupDeclarations") {
@@ -249,6 +253,10 @@ std::string LoweringOptions::toString() const {
     options += "alwaysEmitBeginEnd,";
   if (minimalBeginEnd)
     options += "minimalBeginEnd,";
+  if (logicalNotConditions)
+    options += "logicalNotConditions,";
+  if (instanceLocationOnce)
+    options += "instanceLocationOnce,";
   if (portVariables)
     options += "portVariables,";
   if (groupDeclarations)
