@@ -3378,6 +3378,9 @@ SubExprInfo ExprEmitter::visitTypeOp(ArrayCreateOp op) {
     ps << "{";
     emitSubExpr(op.getUniformElement(), LowestPrecedence);
     ps << "}}";
+  } else if (state.options.bareArrayElements &&
+             op.getInputs().front().getType().isInteger()) {
+    emitBracedList(op.getInputs());
   } else {
     emitBracedList(
         op.getInputs(), [&]() { ps << "{"; },
@@ -5385,6 +5388,25 @@ LogicalResult StmtEmitter::visitSV(GenerateForOp op) {
 LogicalResult StmtEmitter::visitSV(ForOp op) {
   emitSVAttributes(op);
   llvm::SmallPtrSet<Operation *, 8> ops;
+  if (state.options.intLoops && ExportVerilog::isIntLoop(op)) {
+    ps.addCallback({op, true});
+    startStatement();
+    auto name = op->getAttrOfType<StringAttr>("hw.verilogName");
+    auto bound = [](Value v) {
+      SmallString<16> text;
+      v.getDefiningOp<hw::ConstantOp>().getValue().toStringSigned(text);
+      return text;
+    };
+    ps << "for (int " << PPExtString(name) << " = ";
+    ps.invokeWithStringOS([&](auto &os) { os << bound(op.getLowerBound()); });
+    ps << "; " << PPExtString(name) << " < ";
+    ps.invokeWithStringOS([&](auto &os) { os << bound(op.getUpperBound()); });
+    ps << "; " << PPExtString(name) << "++)";
+    ops.insert(op);
+    emitBlockAsStatement(&op.getBody().front(), ops);
+    ps.addCallback({op, false});
+    return success();
+  }
   ps.addCallback({op, true});
   startStatement();
   auto inductionVarName = op->getAttrOfType<StringAttr>("hw.verilogName");
@@ -5972,11 +5994,15 @@ LogicalResult StmtEmitter::visitSV(CaseOp op) {
   });
   emitLocationInfoAndNewLine(ops);
 
-  size_t caseValueIndex = 0;
+  size_t caseValueIndex = 0, caseIndex = 0;
+  bool itemOpen = false;
+  auto cases = op.getCases();
   ps.scopedBox(PP::bbox2, [&]() {
-    for (auto &caseInfo : op.getCases()) {
-      startStatement();
+    for (auto &caseInfo : cases) {
+      if (!itemOpen)
+        startStatement();
       auto &pattern = caseInfo.pattern;
+      ++caseIndex;
 
       llvm::TypeSwitch<CasePattern *>(pattern.get())
           .Case<CaseBitPattern>([&](auto bitPattern) {
@@ -5997,6 +6023,19 @@ LogicalResult StmtEmitter::visitSV(CaseOp op) {
           })
           .Case<CaseDefaultPattern>([&](auto) { ps << "default"; })
           .Default([&](auto) { assert(false && "unhandled case pattern"); });
+
+      // The next item has the same statements: one item, `A, B:`.
+      itemOpen =
+          state.options.mergeCaseItems && caseIndex != cases.size() &&
+          !isa<CaseDefaultPattern>(pattern.get()) &&
+          !isa<CaseDefaultPattern>(cases[caseIndex].pattern.get()) &&
+          mlir::OperationEquivalence::isRegionEquivalentTo(
+              caseInfo.block->getParent(), cases[caseIndex].block->getParent(),
+              mlir::OperationEquivalence::IgnoreLocations);
+      if (itemOpen) {
+        ps << ", ";
+        continue;
+      }
 
       ps << ":";
       // An empty item (`default: ;`, for a case that covers some values
@@ -6996,6 +7035,27 @@ void ModuleEmitter::emitPortList(Operation *module,
   // lines up nicely.
   bool hasOutputs = false, hasZeroWidth = false;
   size_t maxTypeWidth = 0, lastNonZeroPort = -1;
+  // With portVariables in Verilog-2001, the outputs that are a variable of
+  // the body are declared `reg`.
+  llvm::BitVector isReg(portInfo.size());
+  bool regPorts =
+      state.options.portVariables &&
+      state.options.varOpDeclStyle == LoweringOptions::VarOpDeclStyle::Reg;
+  if (auto hwModule = dyn_cast<HWModuleOp>(module); hwModule && regPorts) {
+    auto output = cast<OutputOp>(hwModule.getBodyBlock()->getTerminator());
+    unsigned outputIdx = 0;
+    for (size_t i = 0, e = portInfo.size(); i < e; ++i) {
+      if (!portInfo.at(i).isOutput())
+        continue;
+      auto read = output.getOperand(outputIdx++).getDefiningOp<ReadInOutOp>();
+      auto *var = read ? read.getInput().getDefiningOp() : nullptr;
+      if (var && var->hasAttr("hw.portVariable") &&
+          var->getAttr("hw.verilogName") ==
+              StringAttr::get(module->getContext(),
+                              portInfo.at(i).getVerilogName()))
+        isReg.set(i);
+    }
+  }
   SmallVector<SmallString<8>, 16> portTypeStrings;
 
   for (size_t i = 0, e = portInfo.size(); i < e; ++i) {
@@ -7016,11 +7076,14 @@ void ModuleEmitter::emitPortList(Operation *module,
     // driven from a procedural block).
     if (state.options.portVariables && isa<HWModuleOp>(module) &&
         !isa<InOutType, sv::NetType, ModportType>(port.type) &&
-        !hasExplicitDataType(port.type)) {
-      SmallString<8> withLogic("logic");
+        !hasExplicitDataType(port.type) && (!regPorts || isReg.any())) {
+      // (Blanks in the place of `reg` line the widths up.)
+      SmallString<8> kind(!regPorts ? "logic" : isReg[i] ? "reg" : "   ");
       if (!portTypeStrings.back().empty())
-        withLogic += (" " + portTypeStrings.back()).str();
-      portTypeStrings.back() = withLogic;
+        kind += (" " + portTypeStrings.back()).str();
+      else if (regPorts && !isReg[i])
+        kind.clear();
+      portTypeStrings.back() = kind;
     }
 
     maxTypeWidth = std::max(portTypeStrings.back().size(), maxTypeWidth);
@@ -7059,6 +7122,7 @@ void ModuleEmitter::emitPortList(Operation *module,
 
       // Emit the port direction and optional wire keyword.
       auto thisPortInfo = portInfo.at(portIdx);
+      bool thisIsReg = isReg[portIdx];
       auto svAttrs = getPortSVAttrs(thisPortInfo);
       if (svAttrs && !isZeroWidth) {
         emitSVAttributesImpl(ps, svAttrs, /*mayBreak=*/false);
@@ -7148,6 +7212,7 @@ void ModuleEmitter::emitPortList(Operation *module,
       if (!state.options.disallowPortDeclSharing && !svAttrs) {
         while (portIdx != e && !getPortSVAttrs(portInfo.at(portIdx)) &&
                portInfo.at(portIdx).dir == thisPortDirection &&
+               isReg[portIdx] == thisIsReg &&
                isInOut ==
                    isa<InOutType, sv::NetType>(portInfo.at(portIdx).type) &&
                stripUnpackedTypes(portType) ==

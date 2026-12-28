@@ -176,6 +176,12 @@ void LoweringOptions::parse(StringRef text, ErrorHandlerT errorHandler) {
       portVariables = true;
     } else if (option == "groupDeclarations") {
       groupDeclarations = true;
+    } else if (option == "intLoops") {
+      intLoops = true;
+    } else if (option == "mergeCaseItems") {
+      mergeCaseItems = true;
+    } else if (option == "bareArrayElements") {
+      bareArrayElements = true;
     } else {
       errorHandler(llvm::Twine("unknown style option \'") + option + "\'");
       // We continue parsing options after a failure.
@@ -261,6 +267,12 @@ std::string LoweringOptions::toString() const {
     options += "portVariables,";
   if (groupDeclarations)
     options += "groupDeclarations,";
+  if (intLoops)
+    options += "intLoops,";
+  if (mergeCaseItems)
+    options += "mergeCaseItems,";
+  if (bareArrayElements)
+    options += "bareArrayElements,";
 
   // Remove a trailing comma if present.
   if (!options.empty()) {

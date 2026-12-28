@@ -283,8 +283,23 @@ static void legalizeModuleLocalNames(HWEmittableModuleLike module,
     }
   });
 
+  llvm::DenseMap<StringAttr, StringAttr> loopNames;
   for (auto [op, nameAttr] : nameEntries) {
+    // `for (int k ...)` after `for (int k ...)`: each has its own scope.
+    auto loop = dyn_cast<ForOp>(op);
+    bool shares = loop && options.intLoops && isIntLoop(loop) &&
+                  !op->getParentOfType<ForOp>() &&
+                  !loop.getBody()
+                       .walk([](ForOp) { return WalkResult::interrupt(); })
+                       .wasInterrupted();
+    if (shares)
+      if (auto used = loopNames.lookup(nameAttr)) {
+        op->setAttr(verilogNameAttr, used);
+        continue;
+      }
     auto newName = nameResolver.getLegalName(nameAttr);
+    if (shares)
+      loopNames[nameAttr] = StringAttr::get(ctxt, newName);
     assert(!newName.empty() && "must have a valid name");
     // Add a legalized name to "hw.verilogName" attribute.
     op->setAttr(verilogNameAttr, nameAttr.getValue() == newName

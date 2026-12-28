@@ -225,12 +225,27 @@ struct LoweringOptions {
   /// If true, declare a module's ports with `logic`, and let an output that
   /// is read from a variable declared in the module body be that variable:
   /// the variable takes the port's name, and neither its declaration nor an
-  /// `assign` to the port is emitted.
+  /// `assign` to the port is emitted. With svVarDeclStyle=reg, such an output
+  /// is declared `reg` and the other ports plain, as in Verilog-2001.
   bool portVariables = false;
 
   /// If true, emit consecutive variable declarations of the same kind and
   /// type, without initial values, as one declaration (`logic [7:0] a, b;`).
   bool groupDeclarations = false;
+
+  /// If true, write a loop of a 32-bit variable from a constant to a constant
+  /// in steps of one as `for (int k = 0; k < 8; k++)`, without begin/end
+  /// around a single statement under minimalBeginEnd, and let such loops that
+  /// are not inside one another use the same name.
+  bool intLoops = false;
+
+  /// If true, write consecutive case items with the same statements as one
+  /// item of several values (`A, B: x <= 1'h0;`).
+  bool mergeCaseItems = false;
+
+  /// If true, write the elements of a packed array of integers without braces
+  /// of their own: `{a, 2'h0}`, not `{{a}, {2'h0}}`.
+  bool bareArrayElements = false;
 
   /// Controls the declaration syntax emitted for `sv.var`.
   ///

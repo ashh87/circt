@@ -323,3 +323,89 @@ hw.module @HandStyle(in %clock: i1, in %rst_n: i1, out ready: i1, in %data: i8) 
   hw.output %l : i1
 }
 }
+
+// -----
+
+// intLoops: `int` loops, their variables of one name; mergeCaseItems: one
+// item for two values with the same statements; bareArrayElements.
+module attributes {circt.loweringOptions="intLoops,mergeCaseItems,bareArrayElements,minimalBeginEnd,svVarDeclStyle=logic,locationInfoStyle=none"} {
+// CHECK-LABEL: module IntLoops(
+hw.module @IntLoops(in %clock: i1, in %d: i8, in %s: i2,
+                    out t: !hw.array<2xi8>) {
+  %a = sv.var : !sv.var<!hw.uarray<8xi8>>
+  %b = sv.var : !sv.var<!hw.uarray<8xi8>>
+  %q = sv.var : !sv.var<i8>
+  %c0_i8 = hw.constant 0 : i8
+  %c0 = hw.constant 0 : i32
+  %c1 = hw.constant 1 : i32
+  %c8 = hw.constant 8 : i32
+  // CHECK:      always_ff @(posedge clock) begin
+  // CHECK-NEXT:   for (int k = 0; k < 8; k++)
+  // CHECK-NEXT:     a[k] <= d;
+  // CHECK-NEXT:   for (int k = 1; k < 8; k++) begin
+  // CHECK-NEXT:     a[k] <= d;
+  // CHECK-NEXT:     b[k] <= d;
+  // CHECK-NEXT:   end
+  // CHECK-NEXT:   case (s)
+  // CHECK-NEXT:     2'b00, 2'b01:
+  // CHECK-NEXT:       q <= d;
+  // CHECK-NEXT:     2'b10:
+  // CHECK-NEXT:       q <= 8'h0;
+  // CHECK-NEXT:     default:
+  // CHECK-NEXT:       q <= 8'h0;
+  // CHECK-NEXT:   endcase
+  sv.alwaysff(posedge %clock) {
+    sv.for %k = %c0 to %c8 step %c1 : i32 {
+      %i = sv.verbatim.expr "{{0}}"(%k) : (i32) -> i3
+      %e = sv.array_index_inout %a[%i] : !sv.var<!hw.uarray<8xi8>>, i3
+      sv.passign %e, %d : !sv.var<i8>, i8
+    }
+    sv.for %k = %c1 to %c8 step %c1 : i32 {
+      %i = sv.verbatim.expr "{{0}}"(%k) : (i32) -> i3
+      %e = sv.array_index_inout %a[%i] : !sv.var<!hw.uarray<8xi8>>, i3
+      sv.passign %e, %d : !sv.var<i8>, i8
+      %j = sv.verbatim.expr "{{0}}"(%k) : (i32) -> i3
+      %f = sv.array_index_inout %b[%j] : !sv.var<!hw.uarray<8xi8>>, i3
+      sv.passign %f, %d : !sv.var<i8>, i8
+    }
+    sv.case %s : i2
+    case b00: {
+      sv.passign %q, %d : !sv.var<i8>, i8
+    }
+    case b01: {
+      sv.passign %q, %d : !sv.var<i8>, i8
+    }
+    case b10: {
+      sv.passign %q, %c0_i8 : !sv.var<i8>, i8
+    }
+    default: {
+      sv.passign %q, %c0_i8 : !sv.var<i8>, i8
+    }
+  }
+  // CHECK: assign t = {d, 8'h0};
+  %t = hw.array_create %d, %c0_i8 : i8
+  hw.output %t : !hw.array<2xi8>
+}
+}
+
+// -----
+
+// portVariables in Verilog-2001: `output reg`.
+module attributes {circt.loweringOptions="portVariables,svVarDeclStyle=reg,locationInfoStyle=none"} {
+// CHECK-LABEL: module RegPorts(
+// CHECK-NEXT:    input            clock,
+// CHECK-NEXT:    input      [7:0] d,
+// CHECK-NEXT:    output reg [7:0] q,
+// CHECK-NEXT:    output     [7:0] r
+// CHECK-NEXT:  );
+// CHECK-NOT:     assign q
+// CHECK:         assign r = d;
+hw.module @RegPorts(in %clock: i1, in %d: i8, out q: i8, out r: i8) {
+  %q_reg = sv.var : !sv.var<i8>
+  %0 = sv.read_inout %q_reg : !sv.var<i8>
+  sv.alwaysff(posedge %clock) {
+    sv.passign %q_reg, %d : !sv.var<i8>, i8
+  }
+  hw.output %0, %d : i8, i8
+}
+}

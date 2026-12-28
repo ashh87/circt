@@ -32,6 +32,10 @@ struct NameCollisionResolver;
 /// Check if the value is from read of a wire or reg or is a port.
 bool isSimpleReadOrPort(Value v);
 
+/// Whether a loop can be written as `for (int k = 0; k < 8; k++)`: over 32
+/// bits, from a constant to a constant, in steps of one.
+bool isIntLoop(sv::ForOp op);
+
 /// Given an expression that is spilled into a temporary wire, try to
 /// synthesize a better name than "_T_42" based on the structure of the
 /// expression.

@@ -48,6 +48,14 @@ using namespace hw;
 using namespace sv;
 using namespace ExportVerilog;
 
+bool ExportVerilog::isIntLoop(sv::ForOp op) {
+  auto lower = op.getLowerBound().getDefiningOp<hw::ConstantOp>();
+  auto upper = op.getUpperBound().getDefiningOp<hw::ConstantOp>();
+  auto step = op.getStep().getDefiningOp<hw::ConstantOp>();
+  return op.getInductionVar().getType().isInteger(32) && lower && upper &&
+         step && step.getValue().isOne();
+}
+
 // Check if the value is from read of a handle (net, var, inout) or is a port. A
 bool ExportVerilog::isSimpleReadOrPort(Value v) {
   if (isa<BlockArgument>(v))
