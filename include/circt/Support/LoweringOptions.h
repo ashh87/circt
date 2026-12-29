@@ -239,6 +239,10 @@ struct LoweringOptions {
   /// are not inside one another use the same name.
   bool intLoops = false;
 
+  /// If true, write such a loop in Verilog-2001: `for (k = 0; k < 8; k = k +
+  /// 1)`, its variable an `integer` of the module that no other process uses.
+  bool integerLoops = false;
+
   /// If true, write consecutive case items with the same statements as one
   /// item of several values (`A, B: x <= 1'h0;`).
   bool mergeCaseItems = false;

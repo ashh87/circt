@@ -409,3 +409,81 @@ hw.module @RegPorts(in %clock: i1, in %d: i8, out q: i8, out r: i8) {
   hw.output %0, %d : i8, i8
 }
 }
+
+// -----
+
+// `sv.enum` on a variable and on the localparams that are its values: a type
+// of its own. What is not such a value is cast.
+module attributes {circt.loweringOptions="minimalBeginEnd,svVarDeclStyle=logic,locationInfoStyle=none"} {
+// CHECK-LABEL: module Enums(
+hw.module @Enums(in %clock: i1, in %go: i1, in %n: i2, in %d: i8) {
+  // CHECK:      typedef enum logic [1:0] {IDLE, RUN, DONE} state_t;
+  %IDLE = sv.localparam {value = 0 : i2, "sv.enum" = "state_t"} : i2
+  %RUN = sv.localparam {value = 1 : i2, "sv.enum" = "state_t"} : i2
+  %DONE = sv.localparam {value = 2 : i2, "sv.enum" = "state_t"} : i2
+  // CHECK-NEXT: typedef enum logic {
+  // CHECK-NEXT:   LAST = 1
+  // CHECK-NEXT: } other_t;
+  %LAST = sv.localparam {value = 1 : i1, "sv.enum" = "other_t"} : i1
+  // CHECK-NEXT: state_t state;
+  %state = sv.var {"sv.enum" = "state_t"} : !sv.var<i2>
+  // CHECK-NEXT: other_t other;
+  %other = sv.var {"sv.enum" = "other_t"} : !sv.var<i1>
+  // CHECK-NEXT: logic [7:0] q;
+  %q = sv.var : !sv.var<i8>
+  // CHECK:        state <= go ? RUN : IDLE;
+  // CHECK-NEXT:   state <= state_t'(n);
+  // CHECK-NEXT:   other <= LAST;
+  // CHECK-NEXT:   other <= other_t'(go);
+  sv.alwaysff(posedge %clock) {
+    %next = comb.mux %go, %RUN, %IDLE : i2
+    sv.passign %state, %next : !sv.var<i2>, i2
+    sv.passign %state, %n : !sv.var<i2>, i2
+    sv.passign %other, %LAST : !sv.var<i1>, i1
+    sv.passign %other, %go : !sv.var<i1>, i1
+    sv.passign %q, %d : !sv.var<i8>, i8
+  }
+}
+}
+
+// -----
+
+// integerLoops: the loops of Verilog-2001, a variable for each process.
+module attributes {circt.loweringOptions="integerLoops,minimalBeginEnd,svVarDeclStyle=reg,locationInfoStyle=none"} {
+// CHECK-LABEL: module IntegerLoops(
+hw.module @IntegerLoops(in %clock: i1, in %d: i8) {
+  // CHECK:      integer k, k_0;
+  // CHECK-NEXT: reg [7:0] a[0:7];
+  %a = sv.var : !sv.var<!hw.uarray<8xi8>>
+  %b = sv.var : !sv.var<!hw.uarray<8xi8>>
+  %c0 = hw.constant 0 : i32
+  %c1 = hw.constant 1 : i32
+  %c8 = hw.constant 8 : i32
+  // CHECK:      always @(posedge clock) begin
+  // CHECK-NEXT:   for (k = 0; k < 8; k = k + 1)
+  // CHECK-NEXT:     a[k] <= d;
+  // CHECK-NEXT:   for (k = 1; k < 8; k = k + 1)
+  // CHECK-NEXT:     a[k] <= d;
+  sv.always posedge %clock {
+    sv.for %k = %c0 to %c8 step %c1 : i32 {
+      %i = sv.verbatim.expr "{{0}}"(%k) : (i32) -> i3
+      %e = sv.array_index_inout %a[%i] : !sv.var<!hw.uarray<8xi8>>, i3
+      sv.passign %e, %d : !sv.var<i8>, i8
+    }
+    sv.for %k = %c1 to %c8 step %c1 : i32 {
+      %i = sv.verbatim.expr "{{0}}"(%k) : (i32) -> i3
+      %e = sv.array_index_inout %a[%i] : !sv.var<!hw.uarray<8xi8>>, i3
+      sv.passign %e, %d : !sv.var<i8>, i8
+    }
+  }
+  // CHECK:        for (k_0 = 0; k_0 < 8; k_0 = k_0 + 1)
+  // CHECK-NEXT:     b[k_0] <= d;
+  sv.always posedge %clock {
+    sv.for %k = %c0 to %c8 step %c1 : i32 {
+      %i = sv.verbatim.expr "{{0}}"(%k) : (i32) -> i3
+      %e = sv.array_index_inout %b[%i] : !sv.var<!hw.uarray<8xi8>>, i3
+      sv.passign %e, %d : !sv.var<i8>, i8
+    }
+  }
+}
+}

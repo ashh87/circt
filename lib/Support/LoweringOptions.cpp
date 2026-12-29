@@ -178,6 +178,8 @@ void LoweringOptions::parse(StringRef text, ErrorHandlerT errorHandler) {
       groupDeclarations = true;
     } else if (option == "intLoops") {
       intLoops = true;
+    } else if (option == "integerLoops") {
+      integerLoops = true;
     } else if (option == "mergeCaseItems") {
       mergeCaseItems = true;
     } else if (option == "bareArrayElements") {
@@ -269,6 +271,8 @@ std::string LoweringOptions::toString() const {
     options += "groupDeclarations,";
   if (intLoops)
     options += "intLoops,";
+  if (integerLoops)
+    options += "integerLoops,";
   if (mergeCaseItems)
     options += "mergeCaseItems,";
   if (bareArrayElements)

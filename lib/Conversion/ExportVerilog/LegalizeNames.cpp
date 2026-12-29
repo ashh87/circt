@@ -283,23 +283,30 @@ static void legalizeModuleLocalNames(HWEmittableModuleLike module,
     }
   });
 
-  llvm::DenseMap<StringAttr, StringAttr> loopNames;
+  // (A variable of the module, by contrast, is shared within a process only.)
+  auto scopeOf = [&](Operation *op) -> Operation * {
+    while (!options.intLoops &&
+           !op->getParentOp()->hasTrait<OpTrait::IsIsolatedFromAbove>())
+      op = op->getParentOp();
+    return options.intLoops ? nullptr : op;
+  };
+  llvm::DenseMap<std::pair<Operation *, StringAttr>, StringAttr> loopNames;
   for (auto [op, nameAttr] : nameEntries) {
     // `for (int k ...)` after `for (int k ...)`: each has its own scope.
     auto loop = dyn_cast<ForOp>(op);
-    bool shares = loop && options.intLoops && isIntLoop(loop) &&
-                  !op->getParentOfType<ForOp>() &&
+    bool shares = loop && (options.intLoops || options.integerLoops) &&
+                  isIntLoop(loop) && !op->getParentOfType<ForOp>() &&
                   !loop.getBody()
                        .walk([](ForOp) { return WalkResult::interrupt(); })
                        .wasInterrupted();
     if (shares)
-      if (auto used = loopNames.lookup(nameAttr)) {
+      if (auto used = loopNames.lookup({scopeOf(op), nameAttr})) {
         op->setAttr(verilogNameAttr, used);
         continue;
       }
     auto newName = nameResolver.getLegalName(nameAttr);
     if (shares)
-      loopNames[nameAttr] = StringAttr::get(ctxt, newName);
+      loopNames[{scopeOf(op), nameAttr}] = StringAttr::get(ctxt, newName);
     assert(!newName.empty() && "must have a valid name");
     // Add a legalized name to "hw.verilogName" attribute.
     op->setAttr(verilogNameAttr, nameAttr.getValue() == newName

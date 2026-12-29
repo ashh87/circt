@@ -1658,8 +1658,16 @@ static bool hasExplicitDataType(Type type) {
 /// Return the word (e.g. "reg") in Verilog to declare the specified thing.
 /// If `stripAutomatic` is true, "automatic" is not used even for a declaration
 /// in a non-procedural region.
+/// The enumeration that `sv.enum` names on an integer variable, one of whose
+/// values are the module's localparams with the same attribute.
+static StringAttr getEnumName(Operation *op) {
+  return op ? op->getAttrOfType<StringAttr>("sv.enum") : StringAttr();
+}
+
 static StringRef getVerilogDeclWord(Operation *op,
                                     const ModuleEmitter &emitter) {
+  if (auto name = getEnumName(op); name && !isa<LocalParamOp>(op))
+    return name;
   if (isa<RegOp>(op)) {
     // Check if the type stored in this register is a struct or array of
     // structs. In this case, according to spec section 6.8, the "reg" prefix
@@ -4286,6 +4294,9 @@ void NameCollector::collectNames(Block &block) {
     if (!isVerilogExpression(&op)) {
       for (auto result : op.getResults()) {
         StringRef declName = getVerilogDeclWord(&op, moduleEmitter);
+        // (`state_t state;` and its values stand apart from the columns.)
+        if (getEnumName(&op))
+          continue;
         maxDeclNameWidth = std::max(declName.size(), maxDeclNameWidth);
         SmallString<16> typeString;
 
@@ -4373,6 +4384,8 @@ private:
                       llvm::function_ref<void()> emitRHS, PPExtString syntax,
                       PPExtString postSyntax = PPExtString(";"),
                       std::optional<PPExtString> wordBeforeLHS = std::nullopt);
+  bool isOfEnum(Value value, StringAttr name);
+  void emitEnum(LocalParamOp first);
   LogicalResult visitSV(AssignOp op);
   LogicalResult visitSV(VarAssignOp op);
   LogicalResult visitSV(BPAssignOp op);
@@ -4558,6 +4571,74 @@ void StmtEmitter::emitAssignLike(llvm::function_ref<void()> emitLHS,
   });
 }
 
+/// Whether `value` is printed as a value of the enumeration `name`: one of its
+/// names, a variable of it, or a choice of those.
+bool StmtEmitter::isOfEnum(Value value, StringAttr name) {
+  Operation *op = value.getDefiningOp();
+  if (!op)
+    return false;
+  if (auto read = dyn_cast<ReadInOutOp>(op))
+    return getEnumName(read.getInput().getDefiningOp()) == name;
+  if (auto mux = dyn_cast<MuxOp>(op))
+    return isExpressionEmittedInline(mux, state.options) &&
+           isOfEnum(mux.getTrueValue(), name) &&
+           isOfEnum(mux.getFalseValue(), name);
+  return isa<LocalParamOp>(op) && getEnumName(op) == name;
+}
+
+/// `typedef enum logic [1:0] {IDLE, RUN, DONE} state_t;` for the localparams of
+/// a module that `sv.enum` says are its values.
+void StmtEmitter::emitEnum(LocalParamOp first) {
+  StringAttr name = getEnumName(first);
+  SmallVector<LocalParamOp> values;
+  for (auto p : first->getBlock()->getOps<LocalParamOp>())
+    if (getEnumName(p) == name) {
+      values.push_back(p);
+      emitter.groupedDeclarations.insert(p);
+    }
+  // From 0 up they need no numbers.
+  bool plain = llvm::all_of(llvm::enumerate(values), [](auto it) {
+    auto v = dyn_cast<IntegerAttr>(it.value().getValue());
+    return v && v.getValue() == it.index();
+  });
+  SmallPtrSet<Operation *, 8> ops;
+  startStatement();
+  ps.scopedBox(PP::ibox2, [&]() {
+    ps << "typedef enum logic";
+    if (int64_t w = hw::getBitWidth(first.getType()); w > 1)
+      ps << " [" << PPExtString(Twine(w - 1).str()) << ":0]";
+    ps << " {";
+    if (!plain)
+      ps << PP::newline;
+    llvm::interleave(
+        values,
+        [&](LocalParamOp p) {
+          ps << PPExtString(getSymOpName(p));
+          if (plain)
+            return;
+          ps << " = ";
+          ps.invokeWithStringOS([&](auto &os) {
+            emitter.printParamValue(p.getValue(), os, [&]() {
+              return p->emitOpError("invalid localparam value");
+            });
+          });
+        },
+        [&]() {
+          ps << ",";
+          if (plain)
+            ps << PP::space;
+          else
+            ps << PP::newline;
+        });
+    if (plain)
+      ps << "} " << PPExtString(name.getValue()) << ";";
+  });
+  if (!plain) {
+    ps << PP::newline << "} " << PPExtString(name.getValue()) << ";";
+  }
+  emitLocationInfoAndNewLine(ops);
+}
+
 template <typename Op>
 LogicalResult
 StmtEmitter::emitAssignLike(Op op, PPExtString syntax,
@@ -4569,8 +4650,16 @@ StmtEmitter::emitAssignLike(Op op, PPExtString syntax,
   ps.addCallback({op, true});
   emitAssignLike([&]() { emitExpression(op.getDest(), ops); },
                  [&]() {
+                   // Only a value of the enumeration itself goes to a
+                   // variable of it as it is.
+                   StringAttr name = getEnumName(op.getDest().getDefiningOp());
+                   bool cast = name && !isOfEnum(op.getSrc(), name);
+                   if (cast)
+                     ps << PPExtString(name.getValue()) << "'(";
                    emitExpression(op.getSrc(), ops, LowestPrecedence,
                                   /*isAssignmentLikeContext=*/true);
+                   if (cast)
+                     ps << ")";
                  },
                  syntax, PPExtString(";"), wordBeforeLHS);
 
@@ -5388,7 +5477,8 @@ LogicalResult StmtEmitter::visitSV(GenerateForOp op) {
 LogicalResult StmtEmitter::visitSV(ForOp op) {
   emitSVAttributes(op);
   llvm::SmallPtrSet<Operation *, 8> ops;
-  if (state.options.intLoops && ExportVerilog::isIntLoop(op)) {
+  if ((state.options.intLoops || state.options.integerLoops) &&
+      ExportVerilog::isIntLoop(op)) {
     ps.addCallback({op, true});
     startStatement();
     auto name = op->getAttrOfType<StringAttr>("hw.verilogName");
@@ -5397,11 +5487,15 @@ LogicalResult StmtEmitter::visitSV(ForOp op) {
       v.getDefiningOp<hw::ConstantOp>().getValue().toStringSigned(text);
       return text;
     };
-    ps << "for (int " << PPExtString(name) << " = ";
+    ps << (state.options.intLoops ? "for (int " : "for (") << PPExtString(name)
+       << " = ";
     ps.invokeWithStringOS([&](auto &os) { os << bound(op.getLowerBound()); });
     ps << "; " << PPExtString(name) << " < ";
     ps.invokeWithStringOS([&](auto &os) { os << bound(op.getUpperBound()); });
-    ps << "; " << PPExtString(name) << "++)";
+    if (state.options.intLoops)
+      ps << "; " << PPExtString(name) << "++)";
+    else
+      ps << "; " << PPExtString(name) << " = " << PPExtString(name) << " + 1)";
     ops.insert(op);
     emitBlockAsStatement(&op.getBody().front(), ops);
     ps.addCallback({op, false});
@@ -6541,6 +6635,10 @@ LogicalResult StmtEmitter::emitDeclaration(Operation *op) {
   // Already declared with an earlier declaration.
   if (emitter.groupedDeclarations.contains(op))
     return success();
+  if (auto value = dyn_cast<LocalParamOp>(op); value && getEnumName(op)) {
+    emitEnum(value);
+    return success();
+  }
   emitSVAttributes(op);
   auto value = op->getResult(0);
   SmallPtrSet<Operation *, 8> opsForLocation;
@@ -6562,7 +6660,7 @@ LogicalResult StmtEmitter::emitDeclaration(Operation *op) {
     unsigned column = 0;
 
     // Emit the declaration keyword.
-    if (maxDeclNameWidth > 0)
+    if (maxDeclNameWidth > 0 && !getEnumName(op))
       targetColumn += maxDeclNameWidth + 1;
 
     if (isZeroBit) {
@@ -6583,8 +6681,10 @@ LogicalResult StmtEmitter::emitDeclaration(Operation *op) {
                               op->getLoc(), /*optionalAliasType=*/{},
                               /*implicitIntType=*/true, singleBitDefaultType);
     }
+    if (getEnumName(op))
+      typeString.clear(); // its name is the whole type
     // Emit the type.
-    if (maxTypeWidth > 0)
+    if (maxTypeWidth > 0 && !getEnumName(op))
       targetColumn += maxTypeWidth + 1;
     unsigned numSpaces = 0;
     if (!typeString.empty()) {
@@ -6608,6 +6708,7 @@ LogicalResult StmtEmitter::emitDeclaration(Operation *op) {
     auto groupable = [&](Operation *other) {
       if (!isa<VarOp, LogicOp, RegOp>(other) ||
           other->getName() != op->getName() ||
+          getEnumName(other) != getEnumName(op) ||
           other->getResult(0).getType() != type || hasSVAttributes(other) ||
           other->hasAttr("hw.portVariable"))
         return false;
@@ -7289,6 +7390,25 @@ void ModuleEmitter::emitHWModule(HWModuleOp module) {
   emitPortList(module, ModulePortInfo(module.getPortList()));
 
   assert(state.pendingNewline);
+
+  // The variables of loops that cannot declare their own.
+  if (state.options.integerLoops && !state.options.intLoops) {
+    llvm::SetVector<StringAttr> names;
+    module.walk([&](ForOp loop) {
+      if (isIntLoop(loop))
+        names.insert(loop->getAttrOfType<StringAttr>("hw.verilogName"));
+    });
+    if (!names.empty())
+      ps.scopedBox(PP::bbox2, [&]() {
+        startStatement();
+        ps << "integer ";
+        llvm::interleaveComma(names, ps, [&](StringAttr name) {
+          ps << PPExtString(name.getValue());
+        });
+        ps << ";";
+        setPendingNewline();
+      });
+  }
 
   // Emit the body of the module.
   StmtEmitter(*this, state.options).emitStatementBlock(*module.getBodyBlock());
