@@ -3441,6 +3441,19 @@ SubExprInfo ExprEmitter::visitSV(IndexedPartSelectInOutOp op) {
 
   auto prec = emitSubExpr(op.getInput(), Selection);
   ps << "[";
+  // A part at a known place is a plain range, `[15:8]`.
+  if (auto base = op.getBase().getDefiningOp<hw::ConstantOp>();
+      base && base.getValue().getActiveBits() <= 31) {
+    int64_t at = base.getValue().getZExtValue(), width = op.getWidth();
+    int64_t lo = op.getDecrement() ? at - width + 1 : at;
+    if (lo >= 0) {
+      ps.addAsString(lo + width - 1);
+      ps << ":";
+      ps.addAsString(lo);
+      ps << "]";
+      return {Selection, prec.signedness};
+    }
+  }
   emitSubExpr(op.getBase(), LowestPrecedence);
   if (op.getDecrement())
     ps << " -: ";

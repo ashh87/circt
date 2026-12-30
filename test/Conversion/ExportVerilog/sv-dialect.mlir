@@ -127,7 +127,7 @@ hw.module @M1<param1: i42>(in %clock : i1, in %cond : i1, in %val : i8) {
       %c40 = hw.constant 42 : i40
 
       %c2_i3 = hw.constant 2 : i3
-      // CHECK-NEXT: partSelectReg[3'h2 +: 40] = 40'h2A;
+      // CHECK-NEXT: partSelectReg[41:2] = 40'h2A;
       %a = sv.indexed_part_select_inout %partSelectReg[%c2_i3 : 40] : !sv.var<i42>, i3
       sv.bpassign %a, %c40 : !sv.var<i40>, i40
       // CHECK-NEXT: partSelectReg[3'h2 -: 40] = 40'h2A;
@@ -570,8 +570,8 @@ hw.module @reg_1(in %in4: i4, in %in8: i8, out a : i3, out b : i5) {
   // CHECK: var logic [17:0] myReg2
   %myReg2 = sv.var : !sv.var<i18>
 
-  // CHECK:      assign myReg2[4'h7 +: 8] = in8;
-  // CHECK-NEXT: assign myReg2[4'h7 -: 8] = in8;
+  // CHECK:      assign myReg2[14:7] = in8;
+  // CHECK-NEXT: assign myReg2[7:0] = in8;
 
   %c2_i3 = hw.constant 7 : i4
   %a1 = sv.indexed_part_select_inout %myReg2[%c2_i3 : 8] : !sv.var<i18>, i4
@@ -625,7 +625,7 @@ hw.module @PartSelectInoutInline(in %v:i40) {
   %c2_i3 = hw.constant 2 : i3
   %a = sv.indexed_part_select_inout %r[%c2_i3 : 40] : !sv.var<i42>, i3
   // CHECK: initial
-  // CHECK-NEXT:   r[3'h2 +: 40] = v;
+  // CHECK-NEXT:   r[41:2] = v;
   sv.initial {
     sv.bpassign %a, %v : !sv.var<i40>, i40
   }
@@ -1740,7 +1740,7 @@ hw.module @IndexPartSelectInoutArray(in %a: !hw.array<2xi1>, in %c: i1, in %d: i
   %c0_i2 = hw.constant 0 : i2
   %r1 = sv.var  : !sv.var<!hw.array<3xi1>>
   sv.always posedge %d {
-    // CHECK: r1[2'h0 +: 2] <= a;
+    // CHECK: r1[1:0] <= a;
     %1 = sv.indexed_part_select_inout %r1[%c0_i2 : 2] : !sv.var<!hw.array<3xi1>>, i2
     sv.passign %1, %a : !sv.var<!hw.array<2xi1>>, !hw.array<2xi1>
   }
