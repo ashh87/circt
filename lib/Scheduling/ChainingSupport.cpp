@@ -37,6 +37,13 @@ LogicalResult scheduling::computeChainBreakingDependences(
   // combinational chain originating from `u`.
   DenseMap<Operation *, SmallDenseMap<Operation *, float>> chains;
 
+  // `chains` iterates in the order of the operations' addresses, which differs
+  // from run to run. Report the dependences in the problem's order instead:
+  // among equally good schedules, a scheduler's choice may depend on it.
+  DenseMap<Operation *, unsigned> position;
+  for (auto [i, op] : llvm::enumerate(prob.getOperations()))
+    position[op] = i;
+
   // Do a simple DFA-style pass over the dependence graph to determine
   // combinational chains and their respective accumulated delays.
   return handleOperationsInTopologicalOrder(prob, [&](Operation *op) {
@@ -90,6 +97,9 @@ LogicalResult scheduling::computeChainBreakingDependences(
         chainsToBreak.push_back(origin);
       }
     }
+    llvm::sort(chainsToBreak, [&](Operation *a, Operation *b) {
+      return position.lookup(a) < position.lookup(b);
+    });
     // Break the chains and add the auxiliary dependences.
     for (Operation *origin : chainsToBreak) {
       result.emplace_back(origin, op);
