@@ -1613,3 +1613,28 @@ hw.module @ShrSSignednessPropagation(
   %ult = comb.icmp ult %s4, %s5 : i8
   hw.output %s1, %shl, %shru, %slt, %slt_of_shru, %ult : i8, i8, i8, i1, i1, i1
 }
+
+// `a * b / c` is `(a * b) / c`: a quotient or remainder that a product has on
+// its right keeps its parentheses, and one on its left needs none.
+
+// CHECK-LABEL: module quotientsInProducts(
+hw.module @quotientsInProducts(in %a: i8, in %b: i8, in %c: i8,
+    out w: i8, out x: i8, out y: i8, out z: i8, out v: i8) {
+  %0 = comb.divu %b, %c : i8
+  %1 = comb.mul %a, %0 : i8
+  // CHECK: assign w = a * (b / c);
+  %2 = comb.modu %b, %c : i8
+  %3 = comb.mul %a, %2 : i8
+  // CHECK: assign x = a * (b % c);
+  %4 = comb.divu %b, %c : i8
+  %5 = comb.mul %4, %a : i8
+  // CHECK: assign y = b / c * a;
+  %6 = comb.divu %b, %c : i8
+  %7 = comb.mul %6, %b : i8
+  %8 = comb.mul %a, %7 : i8
+  // CHECK: assign z = a * (b / c * b);
+  %9 = comb.mul %b, %c : i8
+  %10 = comb.mul %a, %9 : i8
+  // CHECK: assign v = a * b * c;
+  hw.output %1, %3, %5, %8, %10 : i8, i8, i8, i8, i8
+}

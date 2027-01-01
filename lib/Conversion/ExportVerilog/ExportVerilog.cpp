@@ -2676,6 +2676,15 @@ private:
 };
 } // end anonymous namespace
 
+/// Whether `v`, written without parentheses as the right operand of a `*`,
+/// would have a `/` or `%` applied to the product instead: `a * (b / c)` is
+/// not `a * b / c`, nor is `a * (b / c * d)`.
+static bool startsWithDivision(Value v) {
+  while (auto mul = v.getDefiningOp<MulOp>())
+    v = mul.getOperand(0);
+  return isa_and_nonnull<DivUOp, DivSOp, ModUOp, ModSOp>(v.getDefiningOp());
+}
+
 SubExprInfo ExprEmitter::emitBinary(Operation *op, VerilogPrecedence prec,
                                     const char *syntax,
                                     unsigned emitBinaryFlags) {
@@ -2730,7 +2739,8 @@ SubExprInfo ExprEmitter::emitBinary(Operation *op, VerilogPrecedence prec,
   // known-reassociative operators like +, ^, etc we don't need parens.
   // TODO: MLIR should have general "Associative" trait.
   auto rhsPrec = prec;
-  if (!isa<AddOp, MulOp, AndOp, OrOp, XorOp>(op))
+  if (!isa<AddOp, MulOp, AndOp, OrOp, XorOp>(op) ||
+      (isa<MulOp>(op) && startsWithDivision(op->getOperand(1))))
     rhsPrec = VerilogPrecedence(prec - 1);
 
   // If the RHS operand has self-determined width and always treated as
